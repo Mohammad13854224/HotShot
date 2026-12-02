@@ -7,10 +7,12 @@ import hashlib, hmac, http.client, json, os, re, secrets, shutil, socket, ssl, s
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "desktop"))
 import hotshot
+import tunnel
 
-LOCAL, LAN = 47899, 47900
+LOCAL, LAN, TUNNEL = 47899, 47900, 47902
 tmp = tempfile.mkdtemp(prefix="hotshot-test-")
 ok_count = 0
+EVENTS = []     # the phone's open event streams; closing them is the phone going offline
 
 
 def check(cond, what):
@@ -114,7 +116,8 @@ def main():
     check_translations()
     env = dict(os.environ, PYTHONUTF8="1")
     proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "desktop", "hotshot.py"), "--no-window",
-                             "--data", os.path.join(tmp, "data"), "--local-port", str(LOCAL), "--lan-port", str(LAN)],
+                             "--data", os.path.join(tmp, "data"), "--local-port", str(LOCAL), "--lan-port", str(LAN),
+                             "--tunnel-port", str(TUNNEL), "--tunnel-hosts", "127.0.0.1", "--no-bluetooth"],
                             stdout=subprocess.PIPE, text=True, env=env)
     try:
         url = proc.stdout.readline().strip()
@@ -177,6 +180,8 @@ def run(url):
 
     def listen():
         c = phone.conn()
+        c.connect()
+        EVENTS.append(c.sock)
         c.request("GET", "/api/events", headers={"Authorization": "Bearer " + phone.token})
         r = c.getresponse()
         ready.set()
@@ -366,6 +371,81 @@ def run(url):
         n += len(b)
     down = n / (1 << 20) / (time.perf_counter() - t0)
     check(n == size, f"download over TLS: {down:.0f} MB/s")
+
+    print("link from the computer (the phone's VPN blocks its own way out)")
+    check_link(phone, chat, f, block)
+
+
+def check_link(phone, chat, f, block):
+    """Plays the phone's side of tunnel.py: takes the computer's call, then sends its HTTPS through it."""
+    for c in EVENTS:
+        try:
+            c.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+    srv = socket.create_server(("127.0.0.1", TUNNEL))
+    srv.settimeout(40)     # the server notices the phone is gone at its next ping
+    try:
+        link, _ = srv.accept()
+    except OSError:
+        return check(False, "the computer dials the phone when it is not online")
+    finally:
+        srv.close()
+    link.settimeout(5)
+    hello = b""
+    while not hello.endswith(b"\n"):
+        hello += link.recv(1)
+    parts = hello.decode().split()
+    check(parts[:2] == ["HOTSHOT1", phone.fingerprint()], "the computer dials the phone and names its certificate")
+    link.sendall(b"OK\n")
+    link.settimeout(None)
+    mux = tunnel.Mux(link)
+    threading.Thread(target=mux.run, daemon=True).start()
+    local = socket.create_server(("127.0.0.1", 0))
+    port = local.getsockname()[1]
+
+    def carry():
+        while True:
+            try:
+                s, _ = local.accept()
+            except OSError:
+                return
+            mux.open(s)
+    threading.Thread(target=carry, daemon=True).start()
+
+    def conn():
+        return http.client.HTTPSConnection("127.0.0.1", port, context=phone.ctx, timeout=30)
+    auth = {"Authorization": "Bearer " + phone.token}
+    c = conn()
+    c.request("GET", "/api/state", headers=auth)
+    r = c.getresponse()
+    r.read()
+    check(r.status == 200, "TLS and the token work through the link")
+    c = conn()
+    c.request("POST", f"/api/chats/{chat['id']}/messages", json.dumps({"text": "از راه تونل"}),
+              dict(auth, **{"Content-Type": "application/json"}))
+    r = c.getresponse()
+    r.read()
+    check(r.status == 200, "a message goes through the link")
+    size = 8 << 20
+    t0 = time.perf_counter()
+    results = []
+
+    def fetch(start):
+        cc = conn()
+        cc.request("GET", f"/api/files/{f['id']}", headers=dict(auth, Range=f"bytes={start}-{start + size - 1}"))
+        rr = cc.getresponse()
+        results.append(rr.read())
+    ts = [threading.Thread(target=fetch, args=(i << 20,)) for i in range(3)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(60)
+    rate = 3 * size / (1 << 20) / (time.perf_counter() - t0)
+    check(len(results) == 3 and all(b == block * 8 for b in results), f"three downloads at once through the link: {rate:.0f} MB/s")
+    mux.close()
+    local.close()
+
 
 
 if __name__ == "__main__":

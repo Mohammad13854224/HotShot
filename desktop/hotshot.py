@@ -2,10 +2,12 @@
 """
 HotShot: chat and file transfer between an Android phone and a Windows computer, with no internet.
 
-The computer joins the phone's hotspot and this program hosts the chats:
+The phone and the computer share a Wi-Fi, the phone's hotspot or Bluetooth, and this program hosts the chats:
   127.0.0.1:47799  the program's own window on this computer (HTTP, local only)
   0.0.0.0:47800    the phone app (TLS with a pinned certificate and a pairing token)
   UDP 47801        announcements, so the phone finds the computer by itself
+  -> phone :47802  the link this computer dials when the phone cannot reach it (a VPN on the phone, or
+                   Bluetooth); the phone's HTTPS then runs through it to 47800 (see tunnel.py)
 
 Files go uncompressed, straight into each chat's folder, next to a copy of the chat's history (HotShot-chat.json).
 """
@@ -14,6 +16,8 @@ import subprocess, sys, threading, time, uuid, webbrowser
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
+
+import tunnel
 
 APP_SLUG = "HotShot"
 LOCAL_PORT, LAN_PORT, BEACON_PORT = 47799, 47800, 47801
@@ -299,6 +303,8 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 25                # a stalled transfer frees its thread; the client resumes from /status
 
     def setup(self):
+        if self.server.tls and not self.client_address[0].startswith("127."):
+            remember_phone(self.client_address[0])
         for opt in (socket.SO_SNDBUF, socket.SO_RCVBUF):
             try:
                 self.request.setsockopt(socket.SOL_SOCKET, opt, 4 << 20)
@@ -1034,14 +1040,41 @@ def local_ips():
     return sorted(i for i in ips if not i.startswith(("127.", "169.254.")))
 
 
+GW_CACHE = [0.0, []]
+
+
 def gateways():
     """With the laptop on the phone's hotspot, the default gateway *is* the phone."""
+    if time.time() - GW_CACHE[0] < 8:
+        return GW_CACHE[1]
+    GW_CACHE[0] = time.time()
     try:
         out = subprocess.run(["route", "print", "-4", "0.0.0.0"], capture_output=True, text=True, timeout=5,
                              creationflags=NO_WINDOW, errors="replace").stdout
     except (OSError, subprocess.SubprocessError):
         return []
-    return re.findall(r"^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)", out, re.M)
+    GW_CACHE[1] = re.findall(r"^\s*0\.0\.0\.0\s+0\.0\.0\.0\s+(\d+\.\d+\.\d+\.\d+)", out, re.M)
+    return GW_CACHE[1]
+
+
+PHONE_IPS = []      # where phones last reached us from: the first places to dial when they no longer can
+
+
+def remember_phone(ip):
+    with LOCK:
+        if ip in PHONE_IPS:
+            PHONE_IPS.remove(ip)
+        PHONE_IPS.insert(0, ip)
+        del PHONE_IPS[6:]
+
+
+def phone_wanted():
+    """Dial the phone only while none is online, and only if one is paired or a pairing code is up."""
+    if any(not c["dev"]["local"] for c in CLIENTS):
+        return False
+    with LOCK:
+        paired = DB.execute("SELECT 1 FROM devices LIMIT 1").fetchone() is not None
+    return paired or (PAIR["code"] and time.time() < PAIR["until"])
 
 
 def beacon():
@@ -1145,6 +1178,9 @@ def main():
     ap.add_argument("--no-window", action="store_true")
     ap.add_argument("--local-port", type=int, default=LOCAL_PORT)
     ap.add_argument("--lan-port", type=int, default=LAN_PORT)
+    ap.add_argument("--tunnel-port", type=int, default=tunnel.PORT)
+    ap.add_argument("--tunnel-hosts", default="", help="extra addresses to dial the phone at (tests)")
+    ap.add_argument("--no-bluetooth", action="store_true")
     args = ap.parse_args()
     LOCAL_PORT, LAN_PORT = args.local_port, args.lan_port
     DATA = args.data or data_dir()
@@ -1173,7 +1209,11 @@ def main():
     for c in DB.execute("SELECT id FROM chats WHERE folder_set=1").fetchall():
         DIRTY.add(c["id"])      # chats from before history files existed get theirs now
     DIRTY_WAKE.set()
-    for target in (lan.serve_forever, janitor, beacon, chat_saver):
+    extra = [h for h in args.tunnel_hosts.split(",") if h]
+    dialer = tunnel.Dialer(FP, socket.gethostname(), LAN_PORT, phone_wanted,
+                           lambda: extra + gateways() + list(PHONE_IPS), local_ips,
+                           port=args.tunnel_port, bluetooth=not args.no_bluetooth)
+    for target in (lan.serve_forever, janitor, beacon, chat_saver, dialer.run):
         threading.Thread(target=target, daemon=True).start()
     print(url, flush=True)
     if not args.no_window:

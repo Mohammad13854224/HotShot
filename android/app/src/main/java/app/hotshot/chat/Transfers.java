@@ -111,7 +111,7 @@ final class Transfers {
     }
 
     private HttpsURLConnection open(String path) throws IOException {
-        return Net.open(prefs.host(), prefs.port(), path, prefs.pin(), null, prefs.token());
+        return Net.open(prefs.liveHost(), prefs.livePort(), path, prefs.pin(), null, prefs.token());
     }
 
     private static void pause() {

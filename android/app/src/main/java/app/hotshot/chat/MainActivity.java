@@ -10,6 +10,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.net.http.SslCertificate;
 import android.net.http.SslError;
@@ -18,6 +23,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -36,6 +42,8 @@ import android.webkit.WebViewClient;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -63,6 +71,9 @@ public class MainActivity extends Activity {
     private Prefs prefs;
     private Transfers transfers;
     private Discovery discovery;
+    private Tunnel tunnel;
+    private volatile boolean linkSlow;
+    private long lastBeacon;
     private boolean onApp;
     private volatile boolean probing;
     private String folderKey;
@@ -71,7 +82,7 @@ public class MainActivity extends Activity {
     private final Runnable retry = new Runnable() {
         @Override
         public void run() {
-            if (!onApp && prefs.paired() && prefs.host() != null) {
+            if (!onApp && prefs.paired()) {
                 probe(prefs.host(), prefs.port());
             }
             ui.postDelayed(this, 3000);
@@ -84,6 +95,8 @@ public class MainActivity extends Activity {
         prefs = new Prefs(this);
         transfers = new Transfers(this, prefs, this::emit);
         discovery = new Discovery(this, this::onLaptop);
+        tunnel = new Tunnel(this, prefs, this::onLink);
+        tunnel.start();
 
         web = new WebView(this);
         setContentView(web);
@@ -98,8 +111,15 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new Client());
         web.addJavascriptInterface(new Bridge(), "Native");
 
+        List<String> wanted = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= 33) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 0);
+            wanted.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            wanted.add(Manifest.permission.BLUETOOTH_CONNECT);     // the computer can reach the phone over Bluetooth
+        }
+        if (!wanted.isEmpty()) {
+            requestPermissions(wanted.toArray(new String[0]), 0);
         }
         readShare(getIntent());
         web.loadUrl(SETUP);
@@ -121,6 +141,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        tunnel.stop();
         web.destroy();
         super.onDestroy();
     }
@@ -175,40 +196,149 @@ public class MainActivity extends Activity {
 
     // ── finding the laptop
     private void onLaptop(String host, int port, String name) {
-        if (prefs.paired()) {
-            if (!onApp) {
-                probe(host, port);
+        ui.post(() -> {
+            lastBeacon = SystemClock.elapsedRealtime();
+            if (prefs.paired()) {
+                if (!onApp) {
+                    probe(host, port);
+                } else if (linkSlow && Prefs.viaLink(prefs.liveHost())) {
+                    upgrade(host, port);
+                }
+            } else {
+                emit("found", "host", host, "port", port, "name", name);
             }
-        } else {
-            emit("found", "host", host, "port", port, "name", name);
+        });
+    }
+
+    /** The computer dialled in (or hung up): the way around a VPN, and the Bluetooth path. */
+    private void onLink(boolean up, String name) {
+        ui.post(() -> {
+            linkSlow = up && !tunnel.wifi();
+            if (up) {
+                if (!prefs.paired()) {
+                    if (SystemClock.elapsedRealtime() - lastBeacon > 6000) {   // a working direct path is faster
+                        emit("found", "host", Prefs.LOOPBACK, "port", tunnel.port(), "name", name);
+                    }
+                } else if (!onApp) {
+                    probe(prefs.host(), prefs.port());
+                }
+            } else if (onApp && Prefs.viaLink(prefs.liveHost())) {
+                showSetup();
+            }
+        });
+    }
+
+    /** 200 when this address leads to our computer; 401 when it no longer knows this phone. */
+    private int check(String host, int port) {
+        if (host == null || port <= 0) {
+            return 0;
+        }
+        if (!Prefs.viaLink(host)) {
+            bindTo(host);
+        }
+        try {
+            HttpsURLConnection c = Net.open(host, port, "/api/state", prefs.pin(), null, prefs.token());
+            c.setConnectTimeout(2500);
+            int status = c.getResponseCode();
+            c.disconnect();
+            return status;
+        } catch (IOException ignored) {
+            return 0;   // not reachable right now, or not our laptop: the pin refused it
         }
     }
 
+    /** The computer directly first; through the link only when that fails. */
     private void probe(final String host, final int port) {
         if (probing) {
             return;
         }
         probing = true;
         new Thread(() -> {
-            int status = 0;
-            try {
-                HttpsURLConnection c = Net.open(host, port, "/api/state", prefs.pin(), null, prefs.token());
-                c.setConnectTimeout(2500);
-                status = c.getResponseCode();
-                c.disconnect();
-            } catch (IOException ignored) {
-                // not reachable right now, or not our laptop: the pin refused it
+            String h = host;
+            int p = port;
+            int code = check(h, p);
+            if (code != 200 && code != 401 && tunnel.up()) {
+                h = Prefs.LOOPBACK;
+                p = tunnel.port();
+                code = check(h, p);
             }
             probing = false;
-            final int code = status;
+            final int status = code;
+            final String fh = h;
+            final int fp = p;
             ui.post(() -> {
-                if (code == 200) {
-                    loadApp(host, port);
-                } else if (code == 401) {
+                if (status == 200) {
+                    loadApp(fh, fp);
+                } else if (status == 401) {
                     forget();
                 }
             });
         }, "probe").start();
+    }
+
+    /** Off Bluetooth and onto Wi-Fi once the computer can be reached directly. */
+    private void upgrade(final String host, final int port) {
+        if (probing) {
+            return;
+        }
+        probing = true;
+        new Thread(() -> {
+            int code = check(host, port);
+            probing = false;
+            if (code == 200) {
+                ui.post(() -> {
+                    if (onApp && Prefs.viaLink(prefs.liveHost())) {
+                        onApp = false;
+                        loadApp(host, port);
+                    }
+                });
+            }
+        }, "upgrade").start();
+    }
+
+    /**
+     * Sends this app's traffic to the computer over the network the computer is on, not into a VPN. A VPN that
+     * does not allow this refuses the binding; then the link from the computer is the way around it.
+     */
+    private void bindTo(String host) {
+        try {
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            InetAddress target = InetAddress.getByName(host);
+            Network pick = null;
+            for (Network n : cm.getAllNetworks()) {
+                NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                LinkProperties lp = cm.getLinkProperties(n);
+                if (nc == null || lp == null || nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    continue;
+                }
+                for (LinkAddress la : lp.getLinkAddresses()) {
+                    if (sameSubnet(la, target)) {
+                        pick = n;
+                    }
+                }
+            }
+            cm.bindProcessToNetwork(pick);
+        } catch (IOException | RuntimeException ignored) {
+            // the default route it is
+        }
+    }
+
+    private static boolean sameSubnet(LinkAddress la, InetAddress target) {
+        InetAddress a = la.getAddress();
+        if (!(a instanceof Inet4Address) || !(target instanceof Inet4Address)) {
+            return false;
+        }
+        byte[] x = a.getAddress();
+        byte[] y = target.getAddress();
+        int bits = la.getPrefixLength();
+        for (int i = 0; i < 4; i++) {
+            int m = bits >= 8 ? 0xff : bits <= 0 ? 0 : (0xff << (8 - bits)) & 0xff;
+            if ((x[i] & m) != (y[i] & m)) {
+                return false;
+            }
+            bits -= 8;
+        }
+        return true;
     }
 
     private void loadApp(String host, int port) {
@@ -253,7 +383,7 @@ public class MainActivity extends Activity {
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri u = request.getUrl();
-            if ("https".equals(u.getScheme()) && u.getHost() != null && u.getHost().equals(prefs.host())) {
+            if ("https".equals(u.getScheme()) && u.getHost() != null && u.getHost().equals(prefs.liveHost())) {
                 return false;
             }
             if ("file".equals(u.getScheme())) {
@@ -272,7 +402,7 @@ public class MainActivity extends Activity {
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             Uri u = request.getUrl();
             String path = u.getPath();
-            if (path == null || !path.startsWith("/local/") || u.getHost() == null || !u.getHost().equals(prefs.host())) {
+            if (path == null || !path.startsWith("/local/") || u.getHost() == null || !u.getHost().equals(prefs.liveHost())) {
                 return null;
             }
             String v = prefs.local(path.substring(7));
@@ -512,14 +642,28 @@ public class MainActivity extends Activity {
         public void pair(final String host, final String port, final String code) {
             new Thread(() -> {
                 try {
+                    String h = host;
                     int p = Integer.parseInt(port);
-                    String[] r = Net.pair(host, p, code, Build.MANUFACTURER + " " + Build.MODEL);
+                    String device = Build.MANUFACTURER + " " + Build.MODEL;
+                    String[] r;
+                    try {
+                        r = Net.pair(h, p, code, device);
+                    } catch (IOException e) {
+                        if (Prefs.viaLink(h) || !tunnel.up()) {
+                            throw e;
+                        }
+                        h = Prefs.LOOPBACK;     // a VPN is in the way: go through the computer's link
+                        p = tunnel.port();
+                        r = Net.pair(h, p, code, device);
+                    }
                     if (r == null) {
                         emit("pairfail", "why", "code");
                         return;
                     }
-                    prefs.pair(host, p, r[0], r[1]);
-                    ui.post(() -> loadApp(host, p));
+                    prefs.pair(h, p, r[0], r[1]);
+                    final String fh = h;
+                    final int fp = p;
+                    ui.post(() -> loadApp(fh, fp));
                 } catch (IOException | RuntimeException e) {
                     emit("pairfail", "why", "net");
                 }

@@ -59,12 +59,12 @@ ol{text-align:start;color:var(--muted);font-size:14px;padding-inline-start:20px;
 </main>
 <script>
 const TEXT={
- fa:{seekTitle:'در جستجوی کامپیوتر',seekHint:'هات‌اسپات را روشن نگه دارید و برنامه را روی کامپیوتر باز کنید',repair:'جفت‌سازی دوباره',pairTitle:'وصل کردن به کامپیوتر',
-  step1:'هات‌اسپات گوشی را روشن کنید و کامپیوتر را به آن وصل کنید.',step2:'برنامه را روی کامپیوتر باز کنید و «اتصال گوشی» را بزنید.',step3:'کد ۸ رقمی را این‌جا وارد کنید.',
-  connect:'وصل شو',manual:'آدرس را خودم وارد می‌کنم',seeking:'در جستجوی کامپیوتر',found:'پیدا شد: ',working:'در حال اتصال…',badCode:'کد درست نیست. کد تازه را از روی کامپیوتر بخوانید.',badNet:'به کامپیوتر وصل نشد. فایروال ویندوز را بررسی کنید.',hostLabel:'آدرس کامپیوتر',codeLabel:'کد جفت‌سازی'},
- en:{seekTitle:'Looking for your computer',seekHint:'Keep the hotspot on and open HotShot on the computer',repair:'Pair again',pairTitle:'Connect to your computer',
-  step1:'Turn on the phone\'s hotspot and connect the computer to it.',step2:'Open HotShot on the computer and choose “Connect phone”.',step3:'Enter the 8-digit code here.',
-  connect:'Connect',manual:'I\'ll type the address myself',seeking:'Looking for your computer',found:'Found: ',working:'Connecting…',badCode:'Wrong code. Read the new code from the computer.',badNet:'Could not reach the computer. Check Windows Firewall.',hostLabel:'Computer address',codeLabel:'Pairing code'}};
+ fa:{seekTitle:'در جستجوی کامپیوتر',seekHint:'گوشی و کامپیوتر را روی یک وای‌فای، هات‌اسپات گوشی یا بلوتوث نگه دارید و برنامه را روی کامپیوتر باز کنید',repair:'جفت‌سازی دوباره',pairTitle:'وصل کردن به کامپیوتر',
+  step1:'گوشی و کامپیوتر را به یک وای‌فای وصل کنید، یا کامپیوتر را به هات‌اسپات گوشی وصل کنید، یا آن دو را با بلوتوث جفت کنید.',step2:'برنامه را روی کامپیوتر باز کنید و «اتصال گوشی» را بزنید.',step3:'کد ۸ رقمی را این‌جا وارد کنید.',
+  connect:'وصل شو',manual:'آدرس را خودم وارد می‌کنم',seeking:'در جستجوی کامپیوتر',found:'پیدا شد: ',working:'در حال اتصال…',badCode:'کد درست نیست. کد تازه را از روی کامپیوتر بخوانید.',badNet:'به کامپیوتر وصل نشد. چند ثانیه صبر کنید و دوباره بزنید؛ اگر نشد فایروال ویندوز را بررسی کنید.',hostLabel:'آدرس کامپیوتر',codeLabel:'کد جفت‌سازی'},
+ en:{seekTitle:'Looking for your computer',seekHint:'Keep both on the same Wi-Fi, the phone\'s hotspot or Bluetooth, and open HotShot on the computer',repair:'Pair again',pairTitle:'Connect to your computer',
+  step1:'Put the phone and the computer on the same Wi-Fi, connect the computer to the phone\'s hotspot, or pair them over Bluetooth.',step2:'Open HotShot on the computer and choose “Connect phone”.',step3:'Enter the 8-digit code here.',
+  connect:'Connect',manual:'I\'ll type the address myself',seeking:'Looking for your computer',found:'Found: ',working:'Connecting…',badCode:'Wrong code. Read the new code from the computer.',badNet:'Could not reach the computer. Wait a few seconds and try again; if it still fails, check Windows Firewall.',hostLabel:'Computer address',codeLabel:'Pairing code'}};
 const read=(k,d)=>{try{const v=Native.getValue(k);return v==null?d:JSON.parse(v)}catch{return d}};
 const lang=read('lang','fa'),T=TEXT[lang]||TEXT.fa,theme=read('theme','auto');
 const dark=theme==='dark'||(theme==='auto'&&matchMedia('(prefers-color-scheme:dark)').matches);

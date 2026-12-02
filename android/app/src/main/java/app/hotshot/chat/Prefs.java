@@ -5,6 +5,9 @@ import android.content.SharedPreferences;
 
 /** What the phone remembers: the paired laptop, each chat's folder and where each received file ended up. */
 final class Prefs {
+    static final String LOOPBACK = "127.0.0.1";
+    private static volatile String liveHost;
+    private static volatile int livePort;
     private final SharedPreferences p;
 
     Prefs(Context c) {
@@ -31,12 +34,35 @@ final class Prefs {
         return p.getString("token", null);
     }
 
+    /** Where the page is loaded from right now: the computer itself, or the link's port on this phone. */
+    String liveHost() {
+        String h = liveHost;
+        return h != null ? h : host();
+    }
+
+    int livePort() {
+        return liveHost != null ? livePort : port();
+    }
+
+    static boolean viaLink(String host) {
+        return LOOPBACK.equals(host);
+    }
+
+    /** The link's port changes with every start, so only the computer's own address is remembered. */
     void setHost(String host, int port) {
-        p.edit().putString("host", host).putInt("port", port).apply();
+        livePort = port;
+        liveHost = host;
+        if (!viaLink(host)) {
+            p.edit().putString("host", host).putInt("port", port).apply();
+        }
     }
 
     void pair(String host, int port, String pin, String token) {
-        p.edit().putString("host", host).putInt("port", port).putString("pin", pin).putString("token", token).apply();
+        SharedPreferences.Editor e = p.edit().putString("pin", pin).putString("token", token);
+        if (!viaLink(host)) {
+            e.putString("host", host).putInt("port", port);
+        }
+        e.apply();
     }
 
     void unpair() {

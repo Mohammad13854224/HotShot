@@ -46,7 +46,7 @@ const EN={
  "پاک نشد": "Not cleared",
  "باز نشد": "Could not open",
  "اتصال گوشی": "Connect phone",
- "گوشی را روشن کنید، هات‌اسپات را بزنید و این کامپیوتر را به آن وصل کنید. بعد این کد را در اپ گوشی وارد کنید.": "Turn on your phone's hotspot and connect this computer to it. Then enter this code in the phone app.",
+ "گوشی و این کامپیوتر را به یک وای‌فای وصل کنید، یا کامپیوتر را به هات‌اسپات گوشی وصل کنید، یا آن دو را با بلوتوث جفت کنید. بعد این کد را در اپ گوشی وارد کنید.": "Put the phone and this computer on the same Wi-Fi, connect this computer to the phone's hotspot, or pair them over Bluetooth. Then enter this code in the phone app.",
  "اعتبار کد: {0}": "Code valid for: {0}",
  " — متصل": " — online",
  "این گوشی دیگر دسترسی ندارد": "This phone no longer has access",
@@ -255,7 +255,7 @@ async function clearChat(id){
 async function pairDialog(){
   let d;try{d=await api('GET','/api/local/pair')}catch{return toast(tr('باز نشد'))}
   const c=openDlg(tr('اتصال گوشی'));
-  c.append(el('p','',tr('گوشی را روشن کنید، هات‌اسپات را بزنید و این کامپیوتر را به آن وصل کنید. بعد این کد را در اپ گوشی وارد کنید.')));
+  c.append(el('p','',tr('گوشی و این کامپیوتر را به یک وای‌فای وصل کنید، یا کامپیوتر را به هات‌اسپات گوشی وصل کنید، یا آن دو را با بلوتوث جفت کنید. بعد این کد را در اپ گوشی وارد کنید.')));
   c.append(el('div','code',d.code.slice(0,4)+' '+d.code.slice(4)));
   const left=el('div','tiny');c.append(left);
   const tick=()=>{const s=Math.max(0,Math.round(d.until-Date.now()/1000));left.textContent=tr('اعتبار کد: {0}',fa(Math.floor(s/60))+':'+fa(s%60).padStart(2,fa(0)));if(s<=0||dlg.hidden){clearInterval(t);if(s<=0&&!dlg.hidden)pairDialog()}};
